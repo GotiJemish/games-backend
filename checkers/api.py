@@ -7,6 +7,7 @@ from shared import manager, serialize_game
 from pydantic import BaseModel
 
 router = APIRouter()
+active_bot_games: set[str] = set()
 
 class CreateLobbyRequest(BaseModel):
     username: str
@@ -18,84 +19,119 @@ class JoinLobbyRequest(BaseModel):
     color: str
 
 
-async def handle_bot_turns(game_id: str):
+async def _execute_single_bot_turn(game_id: str) -> bool:
+    """Run one Checkers bot move outside long-lived DB sleeps and return True if another move follows."""
+    from checkers.bot import get_bot_move
+    from checkers.logic import make_move as checkers_make_move
+    from checkers.rules import get_next_turn_checkers, check_winner_checkers
+
     with Session(engine) as db:
         db_game = db.get(Game, game_id)
         if not db_game or db_game.status != "playing" or db_game.game_type != "checkers":
-            return
-            
+            return False
+
         current_player = next((p for p in db_game.players if p.color == db_game.current_turn), None)
         if not current_player or not current_player.username.startswith("Computer (Bot)"):
-            return
-            
-        await asyncio.sleep(1.0)
-        db.refresh(db_game)
-        if db_game.status != "playing" or db_game.current_turn != current_player.color:
-            return
-            
-        from checkers.bot import get_bot_move
-        from checkers.logic import make_move as checkers_make_move
-        from checkers.rules import get_next_turn_checkers, check_winner_checkers
-        
-        difficulty = db_game.board_state.get("difficulty", "medium")
-        bot_move = get_bot_move(db_game.board_state, current_player.color, difficulty)
-        
+            return False
+
+        board_snapshot = dict(db_game.board_state or {})
+        bot_color = current_player.color
+        bot_name = current_player.username
+        difficulty = board_snapshot.get("difficulty", "medium")
+
+    bot_move = await asyncio.to_thread(get_bot_move, board_snapshot, bot_color, difficulty)
+
+    with Session(engine) as db:
+        db_game = db.get(Game, game_id)
+        if not db_game or db_game.status != "playing" or db_game.current_turn != bot_color:
+            return False
+
         if bot_move is None:
-            return
-            
-        from_pos, to_pos = bot_move
-        new_board_state, success, move_desc = checkers_make_move(
-            db_game.board_state, current_player.color, from_pos, to_pos
-        )
-        
-        if success:
-            db_game.board_state = new_board_state
-            
-            # Check for chain jumps
-            if new_board_state.get("chain_from") is not None:
-                # Bot has a chain jump available, handle it
-                db_game.has_rolled = False
-                db_game.last_roll = None
-                db.add(db_game)
-                db.commit()
-                db.refresh(db_game)
-                
-                await manager.broadcast(game_id, {
-                    "type": "move",
-                    "username": current_player.username,
-                    "color": current_player.color,
-                    "message": move_desc,
-                    "game": serialize_game(db_game)
-                })
-                # Continue chain jump
-                asyncio.create_task(handle_bot_turns(game_id))
-                return
-            
-            winner = check_winner_checkers(new_board_state)
-            if winner:
-                db_game.status = "finished"
-                db_game.winner = winner
-                db_game.current_turn = None
-                move_desc += f" Game Over! Winner: {winner}"
-            else:
-                db_game.current_turn = get_next_turn_checkers(current_player.color)
-                
+            winner = check_winner_checkers(db_game.board_state) or get_next_turn_checkers(bot_color)
+            db_game.status = "finished"
+            db_game.winner = winner
+            db_game.current_turn = None
             db_game.has_rolled = False
             db_game.last_roll = None
-            
             db.add(db_game)
             db.commit()
             db.refresh(db_game)
-            
+
             await manager.broadcast(game_id, {
                 "type": "move",
-                "username": current_player.username,
-                "color": current_player.color,
+                "username": bot_name,
+                "color": bot_color,
+                "message": f"{bot_name} has no valid moves. Game Over! Winner: {winner}",
+                "game": serialize_game(db_game)
+            })
+            return False
+
+        from_pos, to_pos = bot_move
+        new_board_state, success, move_desc = checkers_make_move(
+            db_game.board_state, bot_color, from_pos, to_pos
+        )
+        if not success:
+            return False
+
+        db_game.board_state = new_board_state
+
+        if new_board_state.get("chain_from") is not None:
+            db_game.has_rolled = False
+            db_game.last_roll = None
+            db.add(db_game)
+            db.commit()
+            db.refresh(db_game)
+
+            await manager.broadcast(game_id, {
+                "type": "move",
+                "username": bot_name,
+                "color": bot_color,
                 "message": move_desc,
                 "game": serialize_game(db_game)
             })
-            
-        asyncio.create_task(handle_bot_turns(game_id))
+            return True
+
+        winner = check_winner_checkers(new_board_state)
+        if winner:
+            db_game.status = "finished"
+            db_game.winner = winner
+            db_game.current_turn = None
+            move_desc += f" Game Over! Winner: {winner}"
+        else:
+            db_game.current_turn = get_next_turn_checkers(bot_color)
+
+        db_game.has_rolled = False
+        db_game.last_roll = None
+
+        db.add(db_game)
+        db.commit()
+        db.refresh(db_game)
+
+        await manager.broadcast(game_id, {
+            "type": "move",
+            "username": bot_name,
+            "color": bot_color,
+            "message": move_desc,
+            "game": serialize_game(db_game)
+        })
+        return db_game.status == "playing" and db_game.current_turn == bot_color
+
+
+async def handle_bot_turns(game_id: str):
+    """Execute consecutive Checkers bot turns sequentially with concurrency protection."""
+    if game_id in active_bot_games:
+        return
+    active_bot_games.add(game_id)
+    try:
+        while True:
+            await asyncio.sleep(0.8)
+            should_continue = await _execute_single_bot_turn(game_id)
+            if not should_continue:
+                break
+    except Exception as e:
+        print(f"Checkers bot turn error for game {game_id}: {e}")
+    finally:
+        active_bot_games.discard(game_id)
 
 
 @router.post("/createLobby")
@@ -249,12 +285,21 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
         "message": f"{username} ({player_color}) has connected to the game."
     })
     
+    should_trigger_bot = False
     with Session(engine) as session:
         db_game = session.get(Game, game_id)
-        await manager.broadcast(game_id, {
-            "type": "state",
-            "game": serialize_game(db_game)
-        })
+        if db_game:
+            await manager.broadcast(game_id, {
+                "type": "state",
+                "game": serialize_game(db_game)
+            })
+            if db_game.status == "playing":
+                current_p = next((p for p in db_game.players if p.color == db_game.current_turn), None)
+                if current_p and current_p.username.startswith("Computer (Bot)"):
+                    should_trigger_bot = True
+
+    if should_trigger_bot:
+        asyncio.create_task(handle_bot_turns(game_id))
     
     try:
         while True:

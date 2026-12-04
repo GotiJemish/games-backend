@@ -360,6 +360,24 @@ async def _execute_single_bot_turn(game_id: str) -> bool:
                             "message": move_desc,
                             "game": serialize_game(db_game)
                         })
+                else:
+                    winner = check_winner_checkers(db_game.board_state) or get_next_turn_checkers(current_player.color)
+                    db_game.status = "finished"
+                    db_game.winner = winner
+                    db_game.current_turn = None
+                    db_game.has_rolled = False
+                    db_game.last_roll = None
+                    db.add(db_game)
+                    db.commit()
+                    db.refresh(db_game)
+                    await manager.broadcast(game_id, {
+                        "type": "move",
+                        "username": current_player.username,
+                        "color": current_player.color,
+                        "message": f"{current_player.username} has no valid moves. Game Over! Winner: {winner}",
+                        "game": serialize_game(db_game)
+                    })
+                    return False
 
             next_player = next((p for p in db_game.players if p.color == db_game.current_turn), None)
             return (

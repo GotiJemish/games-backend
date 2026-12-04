@@ -1,14 +1,16 @@
 import random
-from checkers.rules import get_valid_moves, check_winner_checkers
+from typing import Optional
+from checkers.rules import get_valid_moves
 
 
-def get_bot_move(board_state: dict, bot_color: str, difficulty: str = "medium") -> tuple:
+def get_bot_move(board_state: dict, bot_color: str, difficulty: str = "medium") -> Optional[tuple]:
     """
     Returns (from_pos, to_pos) for the bot's move.
     Returns None if no moves available.
     """
     board = board_state.get("board", [])
-    valid_moves = get_valid_moves(board, bot_color)
+    chain_from = board_state.get("chain_from")
+    valid_moves = get_valid_moves(board, bot_color, chain_from=chain_from)
     
     if not valid_moves:
         return None
@@ -170,7 +172,7 @@ def minimax(board: list, depth: int, is_maximizing: bool,
         return min_eval
 
 
-def check_winner_from_board(board: list) -> str:
+def check_winner_from_board(board: list) -> Optional[str]:
     """Check winner directly from board array without wrapping in dict."""
     red_count = 0
     black_count = 0

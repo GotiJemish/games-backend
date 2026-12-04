@@ -43,11 +43,12 @@ def make_move(board_state: dict, color: str, from_pos: int, to_pos: int) -> tupl
     if piece not in own_pieces:
         return board_state, False, "You do not own the selected piece."
     
-    # Validate the move is in the valid moves list
-    valid_moves = get_valid_moves(board, color)
+    # Validate the move is in the valid moves list (enforcing chain_from if active)
+    chain_from = board_state.get("chain_from")
+    valid_moves = get_valid_moves(board, color, chain_from=chain_from)
     if (from_pos, to_pos) not in valid_moves:
-        # Check if captures are available but player tried a simple move
-        opp_pieces = ["BLACK", "BLACK_KING"] if color == "RED" else ["RED", "RED_KING"]
+        if chain_from is not None:
+            return board_state, False, "You must continue your chain jump with the active piece."
         has_captures = any(abs(f // 8 - t // 8) == 2 for f, t in valid_moves)
         if has_captures and abs(from_pos // 8 - to_pos // 8) == 1:
             return board_state, False, "You must capture when a jump is available."

@@ -17,62 +17,84 @@ class JoinLobbyRequest(BaseModel):
     username: str
     color: str
 
+def _get_ttt_game(session: Session, game_id: str) -> Game | None:
+    """Resolve a Tic-Tac-Toe game case-insensitively by ID."""
+    clean_id = game_id.strip()
+    game = session.get(Game, clean_id) or session.get(Game, clean_id.lower())
+    if not game or game.game_type != "tic-tac-toe":
+        return None
+    return game
+
+
 async def handle_bot_turns(game_id: str):
     with Session(engine) as db:
-        db_game = db.get(Game, game_id)
-        if not db_game or db_game.status != "playing" or db_game.game_type != "tic-tac-toe":
+        db_game = _get_ttt_game(db, game_id)
+        if not db_game or db_game.status != "playing":
             return
-            
+
         current_player = next((p for p in db_game.players if p.color == db_game.current_turn), None)
         if not current_player or not current_player.username.startswith("Computer (Bot)"):
             return
-            
-        await asyncio.sleep(1.0)
-        db.refresh(db_game)
-        if db_game.status != "playing" or db_game.current_turn != current_player.color:
+        expected_color = current_player.color
+
+    await asyncio.sleep(0.8)
+
+    with Session(engine) as db:
+        db_game = _get_ttt_game(db, game_id)
+        if not db_game or db_game.status != "playing" or db_game.current_turn != expected_color:
             return
-            
+        current_player = next((p for p in db_game.players if p.color == expected_color), None)
+        if not current_player or not current_player.username.startswith("Computer (Bot)"):
+            return
+
         from tic_tac_toe.bot import get_bot_move
         from tic_tac_toe.logic import make_move as ttt_make_move
         from tic_tac_toe.rules import get_next_turn_ttt, check_winner_ttt
-        
+
         difficulty = db_game.board_state.get("difficulty", "medium")
         board = db_game.board_state.get("board")
-        
+        if not isinstance(board, list):
+            return
+
         bot_move = get_bot_move(board, current_player.color, difficulty)
-        if bot_move is not None:
-            new_board_state, success, move_desc = ttt_make_move(db_game.board_state, current_player.color, bot_move)
-            if success:
-                db_game.board_state = new_board_state
-                
-                winner = check_winner_ttt(new_board_state["board"])
-                if winner:
-                    db_game.status = "finished"
-                    db_game.winner = winner
-                    db_game.current_turn = None
-                    if winner == "DRAW":
-                        move_desc += " Game Over! It's a DRAW!"
-                    else:
-                        move_desc += f" Game Over! Winner: {winner}"
-                else:
-                    db_game.current_turn = get_next_turn_ttt(current_player.color)
-                    
-                db_game.has_rolled = False
-                db_game.last_roll = None
-                
-                db.add(db_game)
-                db.commit()
-                db.refresh(db_game)
-                
-                await manager.broadcast(game_id, {
-                    "type": "move",
-                    "username": current_player.username,
-                    "color": current_player.color,
-                    "message": move_desc,
-                    "game": serialize_game(db_game)
-                })
-                
-        asyncio.create_task(handle_bot_turns(game_id))
+        new_board_state, success, move_desc = ttt_make_move(db_game.board_state, current_player.color, bot_move)
+        if not success:
+            return
+
+        db_game.board_state = new_board_state
+
+        winner = check_winner_ttt(new_board_state["board"])
+        if winner:
+            db_game.status = "finished"
+            db_game.winner = winner
+            db_game.current_turn = None
+            if winner == "DRAW":
+                move_desc += " Game Over! It's a DRAW!"
+            else:
+                move_desc += f" Game Over! Winner: {winner}"
+        else:
+            db_game.current_turn = get_next_turn_ttt(current_player.color)
+
+        db_game.has_rolled = False
+        db_game.last_roll = None
+
+        db.add(db_game)
+        db.commit()
+        db.refresh(db_game)
+        resolved_id = db_game.id
+        serialized = serialize_game(db_game)
+        bot_username = current_player.username
+        bot_color = current_player.color
+
+    await manager.broadcast(resolved_id, {
+        "type": "move",
+        "username": bot_username,
+        "color": bot_color,
+        "message": move_desc,
+        "game": serialized,
+    })
+
+    asyncio.create_task(handle_bot_turns(resolved_id))
 
 @router.post("/createLobby")
 def create_lobby(req: CreateLobbyRequest, session: Session = Depends(get_session)):
@@ -93,8 +115,8 @@ def create_lobby(req: CreateLobbyRequest, session: Session = Depends(get_session
 
 @router.post("/{game_id}/joinLobby")
 async def join_lobby(game_id: str, req: JoinLobbyRequest, session: Session = Depends(get_session)):
-    game = session.get(Game, game_id)
-    if not game or game.game_type != "tic-tac-toe":
+    game = _get_ttt_game(session, game_id)
+    if not game:
         raise HTTPException(status_code=404, detail="Game not found")
     if game.status != "waiting":
         raise HTTPException(status_code=400, detail="Cannot join a game that has already started or finished")
@@ -112,16 +134,16 @@ async def join_lobby(game_id: str, req: JoinLobbyRequest, session: Session = Dep
         if p.username == req.username:
             raise HTTPException(status_code=400, detail=f"Username {req.username} is already taken in this game")
             
-    player = Player(game_id=game_id, username=req.username, color=color_upper)
+    player = Player(game_id=game.id, username=req.username, color=color_upper)
     session.add(player)
     session.commit()
     session.refresh(game)
     
-    asyncio.create_task(manager.broadcast(game_id, {
+    asyncio.create_task(manager.broadcast(game.id, {
         "type": "system",
         "message": f"{req.username} ({color_upper}) has joined the lobby."
     }))
-    asyncio.create_task(manager.broadcast(game_id, {
+    asyncio.create_task(manager.broadcast(game.id, {
         "type": "state",
         "game": serialize_game(game)
     }))
@@ -130,8 +152,8 @@ async def join_lobby(game_id: str, req: JoinLobbyRequest, session: Session = Dep
 
 @router.post("/{game_id}/add_bot")
 async def add_bot(game_id: str, req: JoinLobbyRequest, session: Session = Depends(get_session)):
-    game = session.get(Game, game_id)
-    if not game or game.game_type != "tic-tac-toe":
+    game = _get_ttt_game(session, game_id)
+    if not game:
         raise HTTPException(status_code=404, detail="Game not found")
     if game.status != "waiting":
         raise HTTPException(status_code=400, detail="Cannot add bot to a game that has already started or finished")
@@ -148,16 +170,16 @@ async def add_bot(game_id: str, req: JoinLobbyRequest, session: Session = Depend
             raise HTTPException(status_code=400, detail=f"Color {color_upper} is already taken")
             
     bot_name = f"Computer (Bot) {color_upper}"
-    player = Player(game_id=game_id, username=bot_name, color=color_upper)
+    player = Player(game_id=game.id, username=bot_name, color=color_upper)
     session.add(player)
     session.commit()
     session.refresh(game)
     
-    asyncio.create_task(manager.broadcast(game_id, {
+    asyncio.create_task(manager.broadcast(game.id, {
         "type": "system",
         "message": f"{bot_name} ({color_upper}) has joined the lobby."
     }))
-    asyncio.create_task(manager.broadcast(game_id, {
+    asyncio.create_task(manager.broadcast(game.id, {
         "type": "state",
         "game": serialize_game(game)
     }))
@@ -166,8 +188,8 @@ async def add_bot(game_id: str, req: JoinLobbyRequest, session: Session = Depend
 
 @router.post("/{game_id}/start")
 async def start_game(game_id: str, session: Session = Depends(get_session)):
-    game = session.get(Game, game_id)
-    if not game or game.game_type != "tic-tac-toe":
+    game = _get_ttt_game(session, game_id)
+    if not game:
         raise HTTPException(status_code=404, detail="Game not found")
     if game.status != "waiting":
         raise HTTPException(status_code=400, detail="Game has already started or finished")
@@ -198,14 +220,15 @@ async def start_game(game_id: str, session: Session = Depends(get_session)):
 @router.websocket("/{game_id}/ws")
 async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
     with Session(engine) as session:
-        game = session.get(Game, game_id)
-        if not game or game.game_type != "tic-tac-toe":
+        game = _get_ttt_game(session, game_id)
+        if not game:
             await websocket.accept()
             await websocket.close(code=4004, reason="Game not found")
             return
+        resolved_id = game.id
             
         player = session.exec(
-            select(Player).where(Player.game_id == game_id, Player.username == username)
+            select(Player).where(Player.game_id == resolved_id, Player.username == username)
         ).first()
         if not player:
             await websocket.accept()
@@ -214,19 +237,20 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
             
         player_color = player.color
 
-    await manager.connect(game_id, websocket)
+    await manager.connect(resolved_id, websocket)
     
-    await manager.broadcast(game_id, {
+    await manager.broadcast(resolved_id, {
         "type": "system",
         "message": f"{username} ({player_color}) has connected to the game."
     })
     
     with Session(engine) as session:
-        db_game = session.get(Game, game_id)
-        await manager.broadcast(game_id, {
-            "type": "state",
-            "game": serialize_game(db_game)
-        })
+        db_game = session.get(Game, resolved_id)
+        if db_game:
+            await manager.broadcast(resolved_id, {
+                "type": "state",
+                "game": serialize_game(db_game)
+            })
     
     try:
         while True:
@@ -234,9 +258,9 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
             action = data.get("action")
             
             with Session(engine) as db:
-                db_game = db.get(Game, game_id)
+                db_game = db.get(Game, resolved_id)
                 db_player = db.exec(
-                    select(Player).where(Player.game_id == game_id, Player.username == username)
+                    select(Player).where(Player.game_id == resolved_id, Player.username == username)
                 ).first()
                 
                 if not db_game or not db_player:
@@ -244,7 +268,7 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
                     continue
                     
                 if action == "chat":
-                    await manager.broadcast(game_id, {
+                    await manager.broadcast(resolved_id, {
                         "type": "chat",
                         "username": db_player.username,
                         "color": db_player.color,
@@ -261,8 +285,8 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
                         continue
                         
                     position = data.get("position")
-                    if position is None:
-                        await websocket.send_json({"type": "error", "message": "Position is required."})
+                    if not isinstance(position, int) or isinstance(position, bool):
+                        await websocket.send_json({"type": "error", "message": "Position must be an integer."})
                         continue
                         
                     from tic_tac_toe.logic import make_move as ttt_make_move
@@ -294,17 +318,17 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
                     db.commit()
                     db.refresh(db_game)
                     
-                    await manager.broadcast(game_id, {
+                    await manager.broadcast(resolved_id, {
                         "type": "move",
                         "username": db_player.username,
                         "color": db_player.color,
                         "message": move_desc,
                         "game": serialize_game(db_game)
                     })
-                    asyncio.create_task(handle_bot_turns(game_id))
+                    asyncio.create_task(handle_bot_turns(resolved_id))
     except WebSocketDisconnect:
-        manager.disconnect(game_id, websocket)
-        asyncio.create_task(manager.broadcast(game_id, {
+        manager.disconnect(resolved_id, websocket)
+        asyncio.create_task(manager.broadcast(resolved_id, {
             "type": "system",
             "message": f"{username} has disconnected."
         }))

@@ -37,24 +37,35 @@ def get_bot_move(board: List[Optional[str]], bot_color: str, difficulty: str) ->
         # Otherwise, random choice
         return random.choice(empty_indices)
         
-    # 3. Hard mode: Optimal minimax
+    # 3. Hard mode: Optimal minimax with alpha-beta pruning
     best_val = -1000
     best_move = empty_indices[0]
+    alpha = -1000
+    beta = 1000
     
     for move in empty_indices:
         board_copy = list(board)
         board_copy[move] = bot_color
         
         # Call minimax for opponent's turn (minimize score)
-        move_val = minimax(board_copy, 0, False, bot_color, opponent_color)
+        move_val = minimax(board_copy, 0, False, bot_color, opponent_color, alpha, beta)
         
         if move_val > best_val:
             best_val = move_val
             best_move = move
+        alpha = max(alpha, best_val)
             
     return best_move
 
-def minimax(board: List[Optional[str]], depth: int, is_max: bool, bot_color: str, opp_color: str) -> int:
+def minimax(
+    board: List[Optional[str]],
+    depth: int,
+    is_max: bool,
+    bot_color: str,
+    opp_color: str,
+    alpha: int,
+    beta: int,
+) -> int:
     winner = check_winner_ttt(board)
     if winner == bot_color:
         return 10 - depth
@@ -69,15 +80,21 @@ def minimax(board: List[Optional[str]], depth: int, is_max: bool, bot_color: str
         best = -1000
         for move in empty_indices:
             board[move] = bot_color
-            val = minimax(board, depth + 1, False, bot_color, opp_color)
+            val = minimax(board, depth + 1, False, bot_color, opp_color, alpha, beta)
             board[move] = None
             best = max(best, val)
+            alpha = max(alpha, best)
+            if beta <= alpha:
+                break
         return best
     else:
         best = 1000
         for move in empty_indices:
             board[move] = opp_color
-            val = minimax(board, depth + 1, True, bot_color, opp_color)
+            val = minimax(board, depth + 1, True, bot_color, opp_color, alpha, beta)
             board[move] = None
             best = min(best, val)
+            beta = min(beta, best)
+            if beta <= alpha:
+                break
         return best

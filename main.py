@@ -1,7 +1,8 @@
 import os
 import random
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Header
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Header, Request
+from fastapi.responses import JSONResponse
 from typing import Optional
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
@@ -18,29 +19,25 @@ from pydantic import BaseModel
 # Create a connection manager for WebSockets
 from shared import manager, serialize_game
 
-async def handle_bot_turns(game_id: str):
-    import asyncio
+active_bot_games: set[str] = set()
+
+
+async def _execute_single_bot_turn(game_id: str) -> bool:
+    """Run one bot turn in its own DB session and return True if another bot turn should follow."""
     from sqlmodel import Session
     from db_connect import engine
-    from models import Game, Player
-    
+    from models import Game
+
     with Session(engine) as db:
         db_game = db.get(Game, game_id)
         if not db_game or db_game.status != "playing":
-            return
-            
+            return False
+
         current_player = next((p for p in db_game.players if p.color == db_game.current_turn), None)
-        if not current_player:
-            return
-            
-        if current_player.username.startswith("Computer (Bot)"):
-            # Wait 1 second to make it feel natural
-            await asyncio.sleep(1.0)
-            
-            # Fetch fresh state in case anything changed
-            db.refresh(db_game)
-            if db_game.status != "playing" or db_game.current_turn != current_player.color:
-                return
+        if not current_player or not current_player.username.startswith("Computer (Bot)"):
+            return False
+
+        if True:
                 
             if db_game.game_type == "go":
                 from go.bot import get_bot_move
@@ -141,10 +138,10 @@ async def handle_bot_turns(game_id: str):
                 roll = random.randint(1, 6)
                 db_game.last_roll = roll
                 
-                token_idx = get_bot_move(db_game.board_state, current_player.color, roll)
+                active_colors = [p.color for p in db_game.players]
+                token_idx = get_bot_move(db_game.board_state, current_player.color, roll, active_colors)
                 
                 if token_idx == -1:
-                    active_colors = [p.color for p in db_game.players]
                     next_color = get_next_turn(current_player.color, active_colors)
                     db_game.current_turn = next_color
                     db_game.has_rolled = False
@@ -164,8 +161,7 @@ async def handle_bot_turns(game_id: str):
                         "game": serialize_game(db_game)
                     })
                 else:
-                    board_copy = {k: list(v) for k, v in db_game.board_state.items()}
-                    active_colors = [p.color for p in db_game.players]
+                    board_copy = {k: (list(v) if isinstance(v, list) else v) for k, v in db_game.board_state.items()}
                     new_board_state, captured, move_desc = ludo_make_move(board_copy, current_player.color, token_idx, roll, active_colors)
                     
                     db_game.board_state = new_board_state
@@ -344,8 +340,7 @@ async def handle_bot_turns(game_id: str):
                                 "message": move_desc,
                                 "game": serialize_game(db_game)
                             })
-                            asyncio.create_task(handle_bot_turns(game_id))
-                            return
+                            return True
                         
                         winner = check_winner_checkers(new_board_state)
                         if winner:
@@ -370,9 +365,33 @@ async def handle_bot_turns(game_id: str):
                             "message": move_desc,
                             "game": serialize_game(db_game)
                         })
-            
-            # Chain play recursively if next player is also a bot
-            asyncio.create_task(handle_bot_turns(game_id))
+
+            next_player = next((p for p in db_game.players if p.color == db_game.current_turn), None)
+            return (
+                db_game.status == "playing"
+                and next_player is not None
+                and next_player.username.startswith("Computer (Bot)")
+            )
+    return False
+
+
+async def handle_bot_turns(game_id: str):
+    """Execute consecutive bot turns sequentially without holding a DB connection during sleep."""
+    import asyncio
+
+    if game_id in active_bot_games:
+        return
+    active_bot_games.add(game_id)
+    try:
+        while True:
+            await asyncio.sleep(0.6)
+            should_continue = await _execute_single_bot_turn(game_id)
+            if not should_continue:
+                break
+    except Exception as e:
+        print(f"Bot turn error for game {game_id}: {e}")
+    finally:
+        active_bot_games.discard(game_id)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -417,6 +436,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Return JSON 500 inside CORSMiddleware so browsers still receive CORS headers."""
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 class GameConfigUpdate(BaseModel):
     is_public: bool
@@ -764,12 +789,21 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
     })
     
     # Send current state
+    should_trigger_bot = False
     with Session(engine) as session:
         db_game = session.get(Game, game_id)
-        await manager.broadcast(game_id, {
-            "type": "state",
-            "game": serialize_game(db_game)
-        })
+        if db_game:
+            await manager.broadcast(game_id, {
+                "type": "state",
+                "game": serialize_game(db_game)
+            })
+            if db_game.status == "playing":
+                curr_p = next((p for p in db_game.players if p.color == db_game.current_turn), None)
+                should_trigger_bot = curr_p is not None and curr_p.username.startswith("Computer (Bot)")
+
+    if should_trigger_bot:
+        import asyncio
+        asyncio.create_task(handle_bot_turns(game_id))
     
     try:
         while True:
@@ -890,7 +924,7 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
                     from ludo.logic import make_move, check_winner
                     from ludo.rules import get_next_turn
                     
-                    board_copy = {k: list(v) for k, v in db_game.board_state.items()}
+                    board_copy = {k: (list(v) if isinstance(v, list) else v) for k, v in db_game.board_state.items()}
                     active_colors = [p.color for p in db_game.players]
                     new_board_state, captured, move_desc = make_move(
                         board_copy, db_player.color, token_idx, db_game.last_roll, active_colors

@@ -21,8 +21,24 @@ if not DATABASE_URL:
     # Build the connection string for PostgreSQL
     DATABASE_URL = f"postgresql://{DB_USERNAME}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_DATABASE}"
 
-# Create SQLModel engine
-engine = create_engine(DATABASE_URL, echo=True)
+# Create SQLModel engine with pre-ping and recycle to recover from idle SSL drops (e.g. Neon Postgres)
+connect_args = (
+    {
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+    }
+    if DATABASE_URL.startswith("postgresql")
+    else {}
+)
+engine = create_engine(
+    DATABASE_URL,
+    echo=os.getenv("DB_ECHO", "false").lower() == "true",
+    pool_pre_ping=True,
+    pool_recycle=300,
+    connect_args=connect_args,
+)
 
 
 def init_db():

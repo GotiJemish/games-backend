@@ -3,10 +3,9 @@ import random
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Header, Request
 from fastapi.responses import JSONResponse
-from typing import Optional
+from typing import Any, Dict, List, Optional, TypedDict
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
-from typing import Dict, List
 
 from db_connect import init_db, get_session, engine
 from models import Game, Player
@@ -24,10 +23,6 @@ active_bot_games: set[str] = set()
 
 async def _execute_single_bot_turn(game_id: str) -> bool:
     """Run one bot turn in its own DB session and return True if another bot turn should follow."""
-    from sqlmodel import Session
-    from db_connect import engine
-    from models import Game
-
     with Session(engine) as db:
         db_game = db.get(Game, game_id)
         if not db_game or db_game.status != "playing":
@@ -73,7 +68,7 @@ async def _execute_single_bot_turn(game_id: str) -> bool:
                         "message": msg,
                         "game": serialize_game(db_game)
                     })
-                else:
+                elif row is not None and col is not None:
                     new_board_state, success, move_desc = go_make_move(db_game.board_state, current_player.color, row, col)
                     if success:
                         db_game.board_state = new_board_state
@@ -202,7 +197,7 @@ async def _execute_single_bot_turn(game_id: str) -> bool:
                 difficulty = db_game.board_state.get("difficulty", "medium")
                 fen = db_game.board_state.get("fen")
                 
-                bot_move_uci = get_bot_move(fen, difficulty)
+                bot_move_uci = get_bot_move(fen, difficulty) if isinstance(fen, str) and fen else None
                 if bot_move_uci:
                     new_board_state, success, move_desc = chess_make_move(db_game.board_state, bot_move_uci)
                     if success:
@@ -239,7 +234,7 @@ async def _execute_single_bot_turn(game_id: str) -> bool:
                 difficulty = db_game.board_state.get("difficulty", "medium")
                 board = db_game.board_state.get("board")
                 
-                bot_move = get_bot_move(board, current_player.color, difficulty)
+                bot_move = get_bot_move(board, current_player.color, difficulty) if isinstance(board, list) else None
                 if bot_move is not None:
                     new_board_state, success, move_desc = ttt_make_move(db_game.board_state, current_player.color, bot_move)
                     if success:
@@ -400,7 +395,12 @@ async def lifespan(app: FastAPI):
     
     # Seed default game configs
     from models import GameConfig
-    default_configs = {
+
+    class _DefaultGameConfig(TypedDict):
+        is_public: bool
+        modes_enabled: List[str]
+
+    default_configs: Dict[str, _DefaultGameConfig] = {
         "ludo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
         "snake-ladder": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
         "go": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
@@ -542,6 +542,7 @@ def create_game(req: CreateGameRequest, session: Session = Depends(get_session))
             raise HTTPException(status_code=400, detail="Invalid color for Ludo")
         
     # Store initial board_size inside board_state or initialize chess/tic-tac-toe/bingo board
+    initial_board_state: Dict[str, Any]
     if game_type_lower == "go":
         initial_board_state = {"size": req.board_size}
     elif game_type_lower == "chess":
@@ -911,7 +912,7 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
                     if db_game.current_turn != db_player.color:
                         await websocket.send_json({"type": "error", "message": "It is not your turn."})
                         continue
-                    if not db_game.has_rolled:
+                    if not db_game.has_rolled or db_game.last_roll is None:
                         await websocket.send_json({"type": "error", "message": "You need to roll the dice first."})
                         continue
                         

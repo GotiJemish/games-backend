@@ -5,7 +5,6 @@ from db_connect import get_session, engine
 from models import Game, Player
 from shared import manager, serialize_game
 from pydantic import BaseModel
-import logging
 
 router = APIRouter()
 

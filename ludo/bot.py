@@ -1,4 +1,4 @@
-import random
+
 from typing import Dict, List
 from .rules import get_absolute_position, get_safe_track_indices
 

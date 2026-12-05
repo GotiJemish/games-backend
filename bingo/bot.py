@@ -1,5 +1,4 @@
 import random
-from typing import List
 
 def get_bot_move(board_state: dict, bot_color: str, difficulty: str) -> int:
     """

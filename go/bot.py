@@ -1,5 +1,5 @@
 import random
-from typing import Dict, List, Tuple, Optional
+from typing import Tuple, Optional
 from .rules import get_neighbors, find_group, count_liberties, get_next_turn_go
 from .logic import make_move
 

@@ -6,7 +6,6 @@ from fastapi.responses import JSONResponse
 from typing import Any, Dict, List, Optional, TypedDict
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
-
 from db_connect import init_db, get_session, engine
 from models import Game, Player
 from go.api import router as go_router
@@ -449,7 +448,12 @@ app.include_router(checkers_router, prefix="/checkers")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://192.168.1.11:3000",
+    ],
+    allow_origin_regex=r"^https?://.*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -529,11 +533,30 @@ class CreateGameRequest(BaseModel):
 
 class JoinGameRequest(BaseModel):
     username: str
-    color: str
+    color: str = "AUTO"
+
+
+def _get_game(session: Session, game_id: str) -> Optional[Game]:
+    """Resolve a game case-insensitively by ID."""
+    clean_id = game_id.strip()
+    return session.get(Game, clean_id) or session.get(Game, clean_id.lower())
+
+
+def _pick_available_ludo_color(taken_colors: set[str], max_players: int) -> Optional[str]:
+    candidates = ["RED", "GREEN", "YELLOW", "BLUE"] + [f"COLOR_{i}" for i in range(4, max(4, max_players))]
+    return next((c for c in candidates if c not in taken_colors), None)
 
 @app.get('/')
 def read_root():
     return {"message": "Arcade Backend is running!"}
+
+
+@app.get("/games/{game_id}")
+def get_game_state(game_id: str, session: Session = Depends(get_session)):
+    game = _get_game(session, game_id)
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    return serialize_game(game)
 
 @app.post("/games/create")
 def create_game(req: CreateGameRequest, session: Session = Depends(get_session)):
@@ -591,7 +614,7 @@ def create_game(req: CreateGameRequest, session: Session = Depends(get_session))
 
 @app.post("/games/{game_id}/join")
 async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depends(get_session)):
-    game = session.get(Game, game_id)
+    game = _get_game(session, game_id)
     if not game:
         raise HTTPException(status_code=404, detail="Game not found")
     if game.status != "waiting":
@@ -603,7 +626,13 @@ async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depen
     if len(game.players) >= max_players:
         raise HTTPException(status_code=400, detail=f"Game is full (max {max_players} players)")
         
-    color_upper = req.color.upper()
+    clean_username = req.username.strip()
+    if not clean_username:
+        raise HTTPException(status_code=400, detail="Username is required")
+
+    color_upper = req.color.strip().upper()
+    taken_colors = {p.color for p in game.players}
+
     if game.game_type in ["go", "chess"]:
         if color_upper not in ["BLACK", "WHITE"]:
             raise HTTPException(status_code=400, detail="Color for Go or Chess must be BLACK or WHITE")
@@ -616,27 +645,35 @@ async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depen
     elif game.game_type == "checkers":
         if color_upper not in ["RED", "BLACK"]:
             raise HTTPException(status_code=400, detail="Color for Checkers must be RED or BLACK")
+    elif game.game_type == "ludo":
+        if color_upper in ("", "AUTO"):
+            picked = _pick_available_ludo_color(taken_colors, max_players)
+            if not picked:
+                raise HTTPException(status_code=400, detail=f"Game is full (max {max_players} players)")
+            color_upper = picked
+        elif color_upper not in ["RED", "GREEN", "YELLOW", "BLUE"] and not color_upper.startswith("COLOR_"):
+            raise HTTPException(status_code=400, detail="Invalid color for Ludo")
     else:
         if color_upper not in ["RED", "GREEN", "YELLOW", "BLUE"] and not color_upper.startswith("COLOR_"):
-            raise HTTPException(status_code=400, detail="Invalid color for Ludo")
+            raise HTTPException(status_code=400, detail="Invalid color for game")
         
     for p in game.players:
         if p.color == color_upper:
             raise HTTPException(status_code=400, detail=f"Color {color_upper} is already taken")
-        if p.username == req.username:
-            raise HTTPException(status_code=400, detail=f"Username {req.username} is already taken in this game")
+        if p.username == clean_username:
+            raise HTTPException(status_code=400, detail=f"Username {clean_username} is already taken in this game")
             
-    player = Player(game_id=game_id, username=req.username, color=color_upper)
+    player = Player(game_id=game.id, username=clean_username, color=color_upper)
     session.add(player)
     session.commit()
     session.refresh(game)
     
     import asyncio
-    asyncio.create_task(manager.broadcast(game_id, {
+    asyncio.create_task(manager.broadcast(game.id, {
         "type": "system",
-        "message": f"{req.username} ({color_upper}) has joined the lobby."
+        "message": f"{clean_username} ({color_upper}) has joined the lobby."
     }))
-    asyncio.create_task(manager.broadcast(game_id, {
+    asyncio.create_task(manager.broadcast(game.id, {
         "type": "state",
         "game": serialize_game(game)
     }))
@@ -645,7 +682,7 @@ async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depen
 
 @app.post("/games/{game_id}/add_bot")
 async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends(get_session)):
-    game = session.get(Game, game_id)
+    game = _get_game(session, game_id)
     if not game:
         raise HTTPException(status_code=404, detail="Game not found")
     if game.status != "waiting":
@@ -657,7 +694,8 @@ async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends
     if len(game.players) >= max_players:
         raise HTTPException(status_code=400, detail=f"Game is full (max {max_players} players)")
         
-    color_upper = req.color.upper()
+    color_upper = req.color.strip().upper()
+    taken_colors = {p.color for p in game.players}
     if game.game_type in ["go", "chess"]:
         if color_upper not in ["BLACK", "WHITE"]:
             raise HTTPException(status_code=400, detail="Color for Go or Chess must be BLACK or WHITE")
@@ -670,26 +708,34 @@ async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends
     elif game.game_type == "checkers":
         if color_upper not in ["RED", "BLACK"]:
             raise HTTPException(status_code=400, detail="Color for Checkers must be RED or BLACK")
+    elif game.game_type == "ludo":
+        if color_upper in ("", "AUTO"):
+            picked = _pick_available_ludo_color(taken_colors, max_players)
+            if not picked:
+                raise HTTPException(status_code=400, detail=f"Game is full (max {max_players} players)")
+            color_upper = picked
+        elif color_upper not in ["RED", "GREEN", "YELLOW", "BLUE"] and not color_upper.startswith("COLOR_"):
+            raise HTTPException(status_code=400, detail="Invalid color for Ludo")
     else:
         if color_upper not in ["RED", "GREEN", "YELLOW", "BLUE"] and not color_upper.startswith("COLOR_"):
-            raise HTTPException(status_code=400, detail="Invalid color for Ludo")
+            raise HTTPException(status_code=400, detail="Invalid color for game")
         
     for p in game.players:
         if p.color == color_upper:
             raise HTTPException(status_code=400, detail=f"Color {color_upper} is already taken")
             
     bot_name = f"Computer (Bot) {color_upper}"
-    player = Player(game_id=game_id, username=bot_name, color=color_upper)
+    player = Player(game_id=game.id, username=bot_name, color=color_upper)
     session.add(player)
     session.commit()
     session.refresh(game)
     
     import asyncio
-    asyncio.create_task(manager.broadcast(game_id, {
+    asyncio.create_task(manager.broadcast(game.id, {
         "type": "system",
         "message": f"{bot_name} ({color_upper}) has joined the lobby."
     }))
-    asyncio.create_task(manager.broadcast(game_id, {
+    asyncio.create_task(manager.broadcast(game.id, {
         "type": "state",
         "game": serialize_game(game)
     }))
@@ -698,7 +744,7 @@ async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends
 
 @app.post("/games/{game_id}/start")
 async def start_game(game_id: str, session: Session = Depends(get_session)):
-    game = session.get(Game, game_id)
+    game = _get_game(session, game_id)
     if not game:
         raise HTTPException(status_code=404, detail="Game not found")
     if game.status != "waiting":
@@ -783,11 +829,12 @@ async def start_game(game_id: str, session: Session = Depends(get_session)):
 async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
     # Establish separate db transaction for verification
     with Session(engine) as session:
-        game = session.get(Game, game_id)
+        game = _get_game(session, game_id)
         if not game:
             await websocket.accept()
             await websocket.close(code=4004, reason="Game not found")
             return
+        game_id = game.id
             
         player = session.exec(
             select(Player).where(Player.game_id == game_id, Player.username == username)

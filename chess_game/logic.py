@@ -1,5 +1,5 @@
 import chess
-from typing import Dict, Any, Tuple
+from typing import Tuple
 
 def initialize_board(difficulty: str = "medium") -> dict:
     """

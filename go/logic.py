@@ -1,4 +1,4 @@
-from typing import Dict, List, Tuple, Optional, Set
+from typing import Tuple
 from .rules import get_next_turn_go, get_neighbors, find_group, count_liberties
 
 def initialize_board(size: int = 9) -> dict:

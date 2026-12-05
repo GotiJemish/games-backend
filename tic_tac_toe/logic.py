@@ -1,5 +1,4 @@
-from typing import Tuple, List, Optional
-from .rules import get_next_turn_ttt, check_winner_ttt
+from typing import Tuple
 
 def initialize_board(difficulty: str = "medium") -> dict:
     """

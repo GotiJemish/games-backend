@@ -12,6 +12,7 @@ from go.api import router as go_router
 from chess_game.api import router as chess_router
 from tic_tac_toe.api import router as ttt_router
 from checkers.api import router as checkers_router
+from shogi.api import router as shogi_router
 from pydantic import BaseModel
 
 # Create a connection manager for WebSockets
@@ -378,6 +379,64 @@ async def _execute_single_bot_turn(game_id: str) -> bool:
                     })
                     return False
 
+            elif db_game.game_type == "shogi":
+                from shogi.bot import get_bot_move as shogi_bot_move
+                from shogi.logic import make_move as shogi_make_move
+                from shogi.rules import get_next_turn_shogi, check_winner_shogi
+
+                difficulty = db_game.board_state.get("difficulty", "medium")
+                bot_move = shogi_bot_move(db_game.board_state, current_player.color, difficulty)
+                if bot_move is not None:
+                    new_board_state, success, move_desc = shogi_make_move(
+                        db_game.board_state,
+                        current_player.color,
+                        bot_move.get("from_pos"),
+                        bot_move["to_pos"],
+                        promote=bool(bot_move.get("promote")),
+                        drop_piece=bot_move.get("drop_piece"),
+                    )
+                    if success:
+                        db_game.board_state = new_board_state
+                        next_color = get_next_turn_shogi(current_player.color)
+                        winner = check_winner_shogi(new_board_state, next_color)
+                        if winner:
+                            db_game.status = "finished"
+                            db_game.winner = winner
+                            db_game.current_turn = None
+                            move_desc += f" Checkmate! Winner: {winner}"
+                        else:
+                            db_game.current_turn = next_color
+                        db_game.has_rolled = False
+                        db_game.last_roll = None
+                        db.add(db_game)
+                        db.commit()
+                        db.refresh(db_game)
+                        await manager.broadcast(game_id, {
+                            "type": "move",
+                            "username": current_player.username,
+                            "color": current_player.color,
+                            "message": move_desc,
+                            "game": serialize_game(db_game)
+                        })
+                else:
+                    winner = get_next_turn_shogi(current_player.color)
+                    db_game.status = "finished"
+                    db_game.winner = winner
+                    db_game.current_turn = None
+                    db_game.has_rolled = False
+                    db_game.last_roll = None
+                    db.add(db_game)
+                    db.commit()
+                    db.refresh(db_game)
+                    await manager.broadcast(game_id, {
+                        "type": "move",
+                        "username": current_player.username,
+                        "color": current_player.color,
+                        "message": f"{current_player.username} has no legal moves. Game Over! Winner: {winner}",
+                        "game": serialize_game(db_game)
+                    })
+                    return False
+
             next_player = next((p for p in db_game.players if p.color == db_game.current_turn), None)
             return (
                 db_game.status == "playing"
@@ -425,7 +484,8 @@ async def lifespan(app: FastAPI):
         "tic-tac-toe": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
         "bingo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
         "monopoly": {"is_public": True, "modes_enabled": ["local", "online"]},  # monopoly doesn't have AI
-        "checkers": {"is_public": True, "modes_enabled": ["local", "online", "ai"]}
+        "checkers": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+        "shogi": {"is_public": True, "modes_enabled": ["local", "online", "ai"]}
     }
     with Session(engine) as session:
         for game_id, defaults in default_configs.items():
@@ -445,6 +505,7 @@ app.include_router(go_router, prefix="/go")
 app.include_router(chess_router, prefix="/chess")
 app.include_router(ttt_router, prefix="/tic-tac-toe")
 app.include_router(checkers_router, prefix="/checkers")
+app.include_router(shogi_router, prefix="/shogi")
 
 app.add_middleware(
     CORSMiddleware,
@@ -563,8 +624,8 @@ def create_game(req: CreateGameRequest, session: Session = Depends(get_session))
     color_upper = req.color.upper()
     game_type_lower = req.game_type.lower()
     
-    if game_type_lower not in ["ludo", "snake-ladder", "bingo", "monopoly", "checkers"]:
-        raise HTTPException(status_code=400, detail="Game type must be ludo, snake-ladder, bingo, monopoly, or checkers")
+    if game_type_lower not in ["ludo", "snake-ladder", "bingo", "monopoly", "checkers", "shogi"]:
+        raise HTTPException(status_code=400, detail="Game type must be ludo, snake-ladder, bingo, monopoly, checkers, or shogi")
         
     if game_type_lower in ["go", "chess"]:
         if color_upper not in ["BLACK", "WHITE"]:
@@ -578,6 +639,9 @@ def create_game(req: CreateGameRequest, session: Session = Depends(get_session))
     elif game_type_lower == "checkers":
         if color_upper not in ["RED", "BLACK"]:
             raise HTTPException(status_code=400, detail="Color for Checkers must be RED or BLACK")
+    elif game_type_lower == "shogi":
+        if color_upper not in ["SENTE", "GOTE"]:
+            raise HTTPException(status_code=400, detail="Color for Shogi must be SENTE or GOTE")
     else:
         if color_upper not in ["RED", "GREEN", "YELLOW", "BLUE"] and not color_upper.startswith("COLOR_"):
             raise HTTPException(status_code=400, detail="Invalid color for Ludo")
@@ -598,6 +662,9 @@ def create_game(req: CreateGameRequest, session: Session = Depends(get_session))
     elif game_type_lower == "checkers":
         from checkers.logic import initialize_board as checkers_init
         initial_board_state = checkers_init(req.difficulty)
+    elif game_type_lower == "shogi":
+        from shogi.logic import initialize_board as shogi_init
+        initial_board_state = shogi_init(req.difficulty)
     elif game_type_lower == "ludo":
         initial_board_state = {"num_players": req.num_players, "num_pawns": req.num_pawns}
     else:
@@ -620,7 +687,7 @@ async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depen
     if game.status != "waiting":
         raise HTTPException(status_code=400, detail="Cannot join a game that has already started or finished")
         
-    max_players = 2 if game.game_type in ["go", "chess", "tic-tac-toe", "bingo", "checkers"] else 4
+    max_players = 2 if game.game_type in ["go", "chess", "tic-tac-toe", "bingo", "checkers", "shogi"] else 4
     if game.game_type == "ludo":
         max_players = game.board_state.get("num_players", 4)
     if len(game.players) >= max_players:
@@ -645,6 +712,11 @@ async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depen
     elif game.game_type == "checkers":
         if color_upper not in ["RED", "BLACK"]:
             raise HTTPException(status_code=400, detail="Color for Checkers must be RED or BLACK")
+    elif game.game_type == "shogi":
+        if color_upper in ("", "AUTO"):
+            color_upper = "GOTE" if "SENTE" in taken_colors else "SENTE"
+        elif color_upper not in ["SENTE", "GOTE"]:
+            raise HTTPException(status_code=400, detail="Color for Shogi must be SENTE or GOTE")
     elif game.game_type == "ludo":
         if color_upper in ("", "AUTO"):
             picked = _pick_available_ludo_color(taken_colors, max_players)
@@ -688,7 +760,7 @@ async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends
     if game.status != "waiting":
         raise HTTPException(status_code=400, detail="Cannot add bot to a game that has already started or finished")
         
-    max_players = 2 if game.game_type in ["go", "chess", "tic-tac-toe", "bingo", "checkers"] else 4
+    max_players = 2 if game.game_type in ["go", "chess", "tic-tac-toe", "bingo", "checkers", "shogi"] else 4
     if game.game_type == "ludo":
         max_players = game.board_state.get("num_players", 4)
     if len(game.players) >= max_players:
@@ -708,6 +780,11 @@ async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends
     elif game.game_type == "checkers":
         if color_upper not in ["RED", "BLACK"]:
             raise HTTPException(status_code=400, detail="Color for Checkers must be RED or BLACK")
+    elif game.game_type == "shogi":
+        if color_upper in ("", "AUTO"):
+            color_upper = "GOTE" if "SENTE" in taken_colors else "SENTE"
+        elif color_upper not in ["SENTE", "GOTE"]:
+            raise HTTPException(status_code=400, detail="Color for Shogi must be SENTE or GOTE")
     elif game.game_type == "ludo":
         if color_upper in ("", "AUTO"):
             picked = _pick_available_ludo_color(taken_colors, max_players)
@@ -794,6 +871,11 @@ async def start_game(game_id: str, session: Session = Depends(get_session)):
         difficulty = game.board_state.get("difficulty", "medium")
         game.board_state = checkers_init(difficulty=difficulty)
         game.current_turn = "RED"  # Red always plays first in checkers
+    elif game.game_type == "shogi":
+        from shogi.logic import initialize_board as shogi_init
+        difficulty = game.board_state.get("difficulty", "medium")
+        game.board_state = shogi_init(difficulty=difficulty)
+        game.current_turn = "SENTE"  # Sente always moves first in Shogi
     else:
         from ludo.logic import initialize_board
         # Preserve custom ludo config if present
@@ -1325,6 +1407,57 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
                     db.commit()
                     db.refresh(db_game)
                     
+                    await manager.broadcast(game_id, {
+                        "type": "move",
+                        "username": db_player.username,
+                        "color": db_player.color,
+                        "message": move_desc,
+                        "game": serialize_game(db_game)
+                    })
+                    import asyncio
+                    asyncio.create_task(handle_bot_turns(game_id))
+                elif action == "move_shogi":
+                    if db_game.game_type != "shogi":
+                        await websocket.send_json({"type": "error", "message": "Action not allowed for this game type."})
+                        continue
+                    if db_game.current_turn != db_player.color:
+                        await websocket.send_json({"type": "error", "message": "It is not your turn."})
+                        continue
+                    from_pos = data.get("from_pos")
+                    to_pos = data.get("to_pos")
+                    promote = bool(data.get("promote", False))
+                    drop_piece = data.get("drop_piece")
+                    if to_pos is None or (from_pos is None and not drop_piece):
+                        await websocket.send_json({"type": "error", "message": "Invalid Shogi move payload."})
+                        continue
+                    from shogi.logic import make_move as shogi_make_move
+                    from shogi.rules import get_next_turn_shogi, check_winner_shogi
+                    new_board_state, success, move_desc = shogi_make_move(
+                        db_game.board_state,
+                        db_player.color,
+                        from_pos,
+                        to_pos,
+                        promote=promote,
+                        drop_piece=drop_piece,
+                    )
+                    if not success:
+                        await websocket.send_json({"type": "error", "message": move_desc})
+                        continue
+                    db_game.board_state = new_board_state
+                    next_color = get_next_turn_shogi(db_player.color)
+                    winner = check_winner_shogi(new_board_state, next_color)
+                    if winner:
+                        db_game.status = "finished"
+                        db_game.winner = winner
+                        db_game.current_turn = None
+                        move_desc += f" Checkmate! Winner: {winner}"
+                    else:
+                        db_game.current_turn = next_color
+                    db_game.has_rolled = False
+                    db_game.last_roll = None
+                    db.add(db_game)
+                    db.commit()
+                    db.refresh(db_game)
                     await manager.broadcast(game_id, {
                         "type": "move",
                         "username": db_player.username,

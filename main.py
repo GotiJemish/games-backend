@@ -25,6 +25,9 @@ from cascadia.api import router as cascadia_router
 from gloomhaven.api import router as gloomhaven_router
 from brass.api import router as brass_router
 from pachisi.api import router as pachisi_router
+from scrabble.api import router as scrabble_router
+from cluedo.api import router as cluedo_router
+from jenga.api import router as jenga_router
 from pydantic import BaseModel
 
 # Create a connection manager for WebSockets
@@ -835,6 +838,111 @@ async def _execute_single_bot_turn(game_id: str) -> bool:
                         return db_game.status == "playing" and db_game.current_turn is not None
                 return False
 
+            elif db_game.game_type == "scrabble":
+                from scrabble.bot import get_bot_action as scrabble_bot_action
+                from scrabble.logic import make_action as scrabble_make_action
+
+                difficulty = db_game.board_state.get("difficulty", "medium")
+                bot_cmd = scrabble_bot_action(db_game.board_state, current_player.color, difficulty)
+                if bot_cmd is not None:
+                    action_type, payload = bot_cmd
+                    new_board_state, success, move_desc, next_col = scrabble_make_action(
+                        db_game.board_state, current_player.color, action_type, payload
+                    )
+                    if success:
+                        db_game.board_state = new_board_state
+                        winner = new_board_state.get("winner")
+                        if new_board_state.get("phase") == "finished":
+                            db_game.status = "finished"
+                            db_game.winner = winner
+                            db_game.current_turn = None
+                        elif next_col is not None:
+                            db_game.current_turn = next_col
+                        db_game.has_rolled = False
+                        db_game.last_roll = None
+                        db.add(db_game)
+                        db.commit()
+                        db.refresh(db_game)
+                        await manager.broadcast(game_id, {
+                            "type": "move",
+                            "username": current_player.username,
+                            "color": current_player.color,
+                            "message": move_desc,
+                            "game": serialize_game(db_game)
+                        })
+                        return db_game.status == "playing" and db_game.current_turn is not None
+                return False
+
+            elif db_game.game_type == "cluedo":
+                from cluedo.bot import get_bot_action as cluedo_bot_action
+                from cluedo.logic import make_action as cluedo_make_action
+
+                difficulty = db_game.board_state.get("difficulty", "medium")
+                bot_cmd = cluedo_bot_action(db_game.board_state, current_player.color, difficulty)
+                if bot_cmd is not None:
+                    action_type, payload = bot_cmd
+                    new_board_state, success, move_desc, next_col = cluedo_make_action(
+                        db_game.board_state, current_player.color, action_type, payload
+                    )
+                    if success:
+                        db_game.board_state = new_board_state
+                        winner = new_board_state.get("winner")
+                        if new_board_state.get("phase") == "finished":
+                            db_game.status = "finished"
+                            db_game.winner = winner
+                            db_game.current_turn = None
+                        elif next_col is not None:
+                            db_game.current_turn = next_col
+                        db_game.has_rolled = False
+                        db_game.last_roll = None
+                        db.add(db_game)
+                        db.commit()
+                        db.refresh(db_game)
+                        await manager.broadcast(game_id, {
+                            "type": "move",
+                            "username": current_player.username,
+                            "color": current_player.color,
+                            "message": move_desc,
+                            "game": serialize_game(db_game)
+                        })
+                        return db_game.status == "playing" and db_game.current_turn is not None
+                return False
+
+            elif db_game.game_type == "jenga":
+                from jenga.bot import get_bot_action as jenga_bot_action
+                from jenga.logic import make_action as jenga_make_action
+
+                difficulty = db_game.board_state.get("difficulty", "medium")
+                bot_cmd = jenga_bot_action(db_game.board_state, current_player.color, difficulty)
+                if bot_cmd is not None:
+                    action_type, payload = bot_cmd
+                    new_board_state, success, move_desc, next_col = jenga_make_action(
+                        db_game.board_state, current_player.color, action_type, payload
+                    )
+                    if success:
+                        db_game.board_state = new_board_state
+                        winner = new_board_state.get("winner")
+                        if new_board_state.get("phase") == "collapsed":
+                            db_game.status = "finished"
+                            db_game.winner = winner
+                            db_game.current_turn = None
+                        elif next_col is not None:
+                            db_game.current_turn = next_col
+                        db_game.has_rolled = False
+                        db_game.last_roll = None
+                        db.add(db_game)
+                        db.commit()
+                        db.refresh(db_game)
+                        await manager.broadcast(game_id, {
+                            "type": "move",
+                            "username": current_player.username,
+                            "color": current_player.color,
+                            "message": move_desc,
+                            "game": serialize_game(db_game)
+                        })
+                        return db_game.status == "playing" and db_game.current_turn is not None
+                return False
+
             elif db_game.game_type == "chaturanga":
                 from chaturanga.bot import get_bot_move as chaturanga_bot_move
                 from chaturanga.logic import make_move as chaturanga_make_move
@@ -1023,7 +1131,10 @@ async def lifespan(app: FastAPI):
         "cascadia": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
         "gloomhaven": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
         "brass-birmingham": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "pachisi": {"is_public": True, "modes_enabled": ["local", "online", "ai"]}
+        "pachisi": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+        "scrabble": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+        "cluedo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+        "jenga": {"is_public": True, "modes_enabled": ["local", "online", "ai"]}
     }
     with Session(engine) as session:
         for game_id, defaults in default_configs.items():
@@ -1056,6 +1167,9 @@ app.include_router(cascadia_router, prefix="/cascadia")
 app.include_router(gloomhaven_router, prefix="/gloomhaven")
 app.include_router(brass_router, prefix="/brass-birmingham")
 app.include_router(pachisi_router, prefix="/pachisi")
+app.include_router(scrabble_router, prefix="/scrabble")
+app.include_router(cluedo_router, prefix="/cluedo")
+app.include_router(jenga_router, prefix="/jenga")
 
 app.add_middleware(
     CORSMiddleware,
@@ -1174,8 +1288,8 @@ def create_game(req: CreateGameRequest, session: Session = Depends(get_session))
     color_upper = req.color.upper()
     game_type_lower = req.game_type.lower()
     
-    if game_type_lower not in ["ludo", "snake-ladder", "bingo", "monopoly", "checkers", "shogi", "chaturanga", "catan", "risk", "clue", "backgammon", "carcassonne", "ticket-to-ride", "azul", "cascadia", "gloomhaven", "brass-birmingham", "pachisi"]:
-        raise HTTPException(status_code=400, detail="Game type must be ludo, snake-ladder, bingo, monopoly, checkers, shogi, chaturanga, catan, risk, clue, backgammon, carcassonne, ticket-to-ride, azul, cascadia, gloomhaven, brass-birmingham, or pachisi")
+    if game_type_lower not in ["ludo", "snake-ladder", "bingo", "monopoly", "checkers", "shogi", "chaturanga", "catan", "risk", "clue", "backgammon", "carcassonne", "ticket-to-ride", "azul", "cascadia", "gloomhaven", "brass-birmingham", "pachisi", "scrabble", "cluedo", "jenga"]:
+        raise HTTPException(status_code=400, detail="Game type must be ludo, snake-ladder, bingo, monopoly, checkers, shogi, chaturanga, catan, risk, clue, backgammon, carcassonne, ticket-to-ride, azul, cascadia, gloomhaven, brass-birmingham, pachisi, scrabble, cluedo, or jenga")
         
     if game_type_lower in ["go", "chess"]:
         if color_upper not in ["BLACK", "WHITE"]:
@@ -1198,12 +1312,15 @@ def create_game(req: CreateGameRequest, session: Session = Depends(get_session))
     elif game_type_lower == "catan":
         if color_upper not in ["RED", "BLUE", "ORANGE", "WHITE"]:
             raise HTTPException(status_code=400, detail="Color for Catan must be RED, BLUE, ORANGE, or WHITE")
-    elif game_type_lower == "risk":
+    elif game_type_lower in ("risk", "jenga"):
         if color_upper not in ["RED", "BLUE", "GREEN", "YELLOW", "PURPLE", "ORANGE"]:
-            raise HTTPException(status_code=400, detail="Invalid color for Risk")
+            raise HTTPException(status_code=400, detail=f"Invalid color for {game_type_lower.title()}")
     elif game_type_lower == "clue":
         if color_upper not in ["SCARLET", "MUSTARD", "WHITE", "GREEN", "PEACOCK", "PLUM"]:
             raise HTTPException(status_code=400, detail="Invalid suspect color for Clue")
+    elif game_type_lower == "cluedo":
+        if color_upper not in ["SCARLET", "MUSTARD", "ORCHID", "GREEN", "PEACOCK", "PLUM"]:
+            raise HTTPException(status_code=400, detail="Invalid suspect color for Cluedo")
     elif game_type_lower == "backgammon":
         if color_upper not in ["WHITE", "BLACK"]:
             raise HTTPException(status_code=400, detail="Color for Backgammon must be WHITE or BLACK")
@@ -1213,7 +1330,7 @@ def create_game(req: CreateGameRequest, session: Session = Depends(get_session))
     elif game_type_lower == "ticket-to-ride":
         if color_upper not in ["RED", "BLUE", "GREEN", "YELLOW", "BLACK"]:
             raise HTTPException(status_code=400, detail="Invalid color for Ticket to Ride")
-    elif game_type_lower in ("azul", "cascadia", "gloomhaven", "brass-birmingham", "pachisi"):
+    elif game_type_lower in ("azul", "cascadia", "gloomhaven", "brass-birmingham", "pachisi", "scrabble"):
         if color_upper not in ["RED", "BLUE", "GREEN", "YELLOW"]:
             raise HTTPException(status_code=400, detail=f"Invalid color for {game_type_lower.title()}")
     else:
@@ -1275,6 +1392,15 @@ def create_game(req: CreateGameRequest, session: Session = Depends(get_session))
     elif game_type_lower == "pachisi":
         from pachisi.logic import initialize_board as pachisi_init
         initial_board_state = pachisi_init([color_upper, "BLUE"], req.difficulty)
+    elif game_type_lower == "scrabble":
+        from scrabble.logic import initialize_board as scrabble_init
+        initial_board_state = scrabble_init([color_upper, "BLUE"], req.difficulty)
+    elif game_type_lower == "cluedo":
+        from cluedo.logic import initialize_board as cluedo_init
+        initial_board_state = cluedo_init([color_upper, "MUSTARD"], req.difficulty)
+    elif game_type_lower == "jenga":
+        from jenga.logic import initialize_board as jenga_init
+        initial_board_state = jenga_init([color_upper, "BLUE"], req.difficulty)
     elif game_type_lower == "ludo":
         initial_board_state = {"num_players": req.num_players, "num_pawns": req.num_pawns}
     else:
@@ -1300,7 +1426,7 @@ async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depen
     max_players = 2 if game.game_type in ["go", "chess", "tic-tac-toe", "bingo", "checkers", "shogi", "chaturanga", "backgammon"] else 4
     if game.game_type == "ludo":
         max_players = game.board_state.get("num_players", 4)
-    elif game.game_type in ("risk", "clue"):
+    elif game.game_type in ("risk", "clue", "cluedo", "jenga"):
         max_players = 6
     elif game.game_type in ("carcassonne", "ticket-to-ride"):
         max_players = 5
@@ -1349,7 +1475,7 @@ async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depen
             color_upper = picked
         elif color_upper not in ["RED", "BLUE", "GREEN", "YELLOW", "BLACK"]:
             raise HTTPException(status_code=400, detail="Invalid color for game")
-    elif game.game_type in ("azul", "cascadia", "gloomhaven", "brass-birmingham", "pachisi"):
+    elif game.game_type in ("azul", "cascadia", "gloomhaven", "brass-birmingham", "pachisi", "scrabble"):
         if color_upper in ("", "AUTO"):
             picked = next((c for c in ["RED", "BLUE", "GREEN", "YELLOW"] if c not in taken_colors), None)
             if not picked:
@@ -1365,14 +1491,14 @@ async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depen
             color_upper = picked
         elif color_upper not in ["RED", "BLUE", "ORANGE", "WHITE"]:
             raise HTTPException(status_code=400, detail="Color for Catan must be RED, BLUE, ORANGE, or WHITE")
-    elif game.game_type == "risk":
+    elif game.game_type in ("risk", "jenga"):
         if color_upper in ("", "AUTO"):
             picked = next((c for c in ["RED", "BLUE", "GREEN", "YELLOW", "PURPLE", "ORANGE"] if c not in taken_colors), None)
             if not picked:
                 raise HTTPException(status_code=400, detail="Game is full (max 6 players)")
             color_upper = picked
         elif color_upper not in ["RED", "BLUE", "GREEN", "YELLOW", "PURPLE", "ORANGE"]:
-            raise HTTPException(status_code=400, detail="Invalid color for Risk")
+            raise HTTPException(status_code=400, detail=f"Invalid color for {game.game_type.title()}")
     elif game.game_type == "clue":
         if color_upper in ("", "AUTO"):
             picked = next((c for c in ["SCARLET", "MUSTARD", "WHITE", "GREEN", "PEACOCK", "PLUM"] if c not in taken_colors), None)
@@ -1381,6 +1507,14 @@ async def join_game(game_id: str, req: JoinGameRequest, session: Session = Depen
             color_upper = picked
         elif color_upper not in ["SCARLET", "MUSTARD", "WHITE", "GREEN", "PEACOCK", "PLUM"]:
             raise HTTPException(status_code=400, detail="Invalid suspect color for Clue")
+    elif game.game_type == "cluedo":
+        if color_upper in ("", "AUTO"):
+            picked = next((c for c in ["SCARLET", "MUSTARD", "ORCHID", "GREEN", "PEACOCK", "PLUM"] if c not in taken_colors), None)
+            if not picked:
+                raise HTTPException(status_code=400, detail="Game is full (max 6 players)")
+            color_upper = picked
+        elif color_upper not in ["SCARLET", "MUSTARD", "ORCHID", "GREEN", "PEACOCK", "PLUM"]:
+            raise HTTPException(status_code=400, detail="Invalid suspect color for Cluedo")
     elif game.game_type == "ludo":
         if color_upper in ("", "AUTO"):
             picked = _pick_available_ludo_color(taken_colors, max_players)
@@ -1427,7 +1561,7 @@ async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends
     max_players = 2 if game.game_type in ["go", "chess", "tic-tac-toe", "bingo", "checkers", "shogi", "chaturanga", "backgammon"] else 4
     if game.game_type == "ludo":
         max_players = game.board_state.get("num_players", 4)
-    elif game.game_type in ("risk", "clue"):
+    elif game.game_type in ("risk", "clue", "cluedo", "jenga"):
         max_players = 6
     elif game.game_type in ("carcassonne", "ticket-to-ride"):
         max_players = 5
@@ -1471,7 +1605,7 @@ async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends
             color_upper = picked
         elif color_upper not in ["RED", "BLUE", "GREEN", "YELLOW", "BLACK"]:
             raise HTTPException(status_code=400, detail="Invalid color for game")
-    elif game.game_type in ("azul", "cascadia", "gloomhaven", "brass-birmingham", "pachisi"):
+    elif game.game_type in ("azul", "cascadia", "gloomhaven", "brass-birmingham", "pachisi", "scrabble"):
         if color_upper in ("", "AUTO"):
             picked = next((c for c in ["RED", "BLUE", "GREEN", "YELLOW"] if c not in taken_colors), None)
             if not picked:
@@ -1487,14 +1621,14 @@ async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends
             color_upper = picked
         elif color_upper not in ["RED", "BLUE", "ORANGE", "WHITE"]:
             raise HTTPException(status_code=400, detail="Color for Catan must be RED, BLUE, ORANGE, or WHITE")
-    elif game.game_type == "risk":
+    elif game.game_type in ("risk", "jenga"):
         if color_upper in ("", "AUTO"):
             picked = next((c for c in ["RED", "BLUE", "GREEN", "YELLOW", "PURPLE", "ORANGE"] if c not in taken_colors), None)
             if not picked:
                 raise HTTPException(status_code=400, detail="Game is full (max 6 players)")
             color_upper = picked
         elif color_upper not in ["RED", "BLUE", "GREEN", "YELLOW", "PURPLE", "ORANGE"]:
-            raise HTTPException(status_code=400, detail="Invalid color for Risk")
+            raise HTTPException(status_code=400, detail=f"Invalid color for {game.game_type.title()}")
     elif game.game_type == "clue":
         if color_upper in ("", "AUTO"):
             picked = next((c for c in ["SCARLET", "MUSTARD", "WHITE", "GREEN", "PEACOCK", "PLUM"] if c not in taken_colors), None)
@@ -1503,6 +1637,14 @@ async def add_bot(game_id: str, req: JoinGameRequest, session: Session = Depends
             color_upper = picked
         elif color_upper not in ["SCARLET", "MUSTARD", "WHITE", "GREEN", "PEACOCK", "PLUM"]:
             raise HTTPException(status_code=400, detail="Invalid suspect color for Clue")
+    elif game.game_type == "cluedo":
+        if color_upper in ("", "AUTO"):
+            picked = next((c for c in ["SCARLET", "MUSTARD", "ORCHID", "GREEN", "PEACOCK", "PLUM"] if c not in taken_colors), None)
+            if not picked:
+                raise HTTPException(status_code=400, detail="Game is full (max 6 players)")
+            color_upper = picked
+        elif color_upper not in ["SCARLET", "MUSTARD", "ORCHID", "GREEN", "PEACOCK", "PLUM"]:
+            raise HTTPException(status_code=400, detail="Invalid suspect color for Cluedo")
     elif game.game_type == "ludo":
         if color_upper in ("", "AUTO"):
             picked = _pick_available_ludo_color(taken_colors, max_players)
@@ -1653,6 +1795,21 @@ async def start_game(game_id: str, session: Session = Depends(get_session)):
         from pachisi.logic import initialize_board as pachisi_init
         difficulty = game.board_state.get("difficulty", "medium")
         game.board_state = pachisi_init(active_colors, difficulty=difficulty)
+        game.current_turn = active_colors[0]
+    elif game.game_type == "scrabble":
+        from scrabble.logic import initialize_board as scrabble_init
+        difficulty = game.board_state.get("difficulty", "medium")
+        game.board_state = scrabble_init(active_colors, difficulty=difficulty)
+        game.current_turn = active_colors[0]
+    elif game.game_type == "cluedo":
+        from cluedo.logic import initialize_board as cluedo_init
+        difficulty = game.board_state.get("difficulty", "medium")
+        game.board_state = cluedo_init(active_colors, difficulty=difficulty)
+        game.current_turn = active_colors[0]
+    elif game.game_type == "jenga":
+        from jenga.logic import initialize_board as jenga_init
+        difficulty = game.board_state.get("difficulty", "medium")
+        game.board_state = jenga_init(active_colors, difficulty=difficulty)
         game.current_turn = active_colors[0]
     else:
         from ludo.logic import initialize_board
@@ -2755,6 +2912,132 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str, username: str):
                     db_game.board_state = new_board_state
                     winner = new_board_state.get("winner")
                     if new_board_state.get("phase") == "finished":
+                        db_game.status = "finished"
+                        db_game.winner = winner
+                        db_game.current_turn = None
+                    elif next_col is not None:
+                        db_game.current_turn = next_col
+                    db.add(db_game)
+                    db.commit()
+                    db.refresh(db_game)
+                    await manager.broadcast(game_id, {
+                        "type": "move",
+                        "username": db_player.username,
+                        "color": db_player.color,
+                        "message": move_desc,
+                        "game": serialize_game(db_game)
+                    })
+                    import asyncio
+                    asyncio.create_task(handle_bot_turns(game_id))
+                elif action == "scrabble_action":
+                    if db_game.game_type != "scrabble":
+                        await websocket.send_json({"type": "error", "message": "Action not allowed for this game type."})
+                        continue
+                    if db_game.current_turn != db_player.color:
+                        await websocket.send_json({"type": "error", "message": "It is not your turn."})
+                        continue
+                    action_type = data.get("action_type")
+                    payload = data.get("payload") or {}
+                    if not action_type:
+                        await websocket.send_json({"type": "error", "message": "action_type is required."})
+                        continue
+                    from scrabble.logic import make_action as scrabble_make_action
+                    new_board_state, success, move_desc, next_col = scrabble_make_action(
+                        db_game.board_state,
+                        db_player.color,
+                        action_type,
+                        payload,
+                    )
+                    if not success:
+                        await websocket.send_json({"type": "error", "message": move_desc})
+                        continue
+                    db_game.board_state = new_board_state
+                    winner = new_board_state.get("winner")
+                    if new_board_state.get("phase") == "finished":
+                        db_game.status = "finished"
+                        db_game.winner = winner
+                        db_game.current_turn = None
+                    elif next_col is not None:
+                        db_game.current_turn = next_col
+                    db.add(db_game)
+                    db.commit()
+                    db.refresh(db_game)
+                    await manager.broadcast(game_id, {
+                        "type": "move",
+                        "username": db_player.username,
+                        "color": db_player.color,
+                        "message": move_desc,
+                        "game": serialize_game(db_game)
+                    })
+                    import asyncio
+                    asyncio.create_task(handle_bot_turns(game_id))
+                elif action == "cluedo_action":
+                    if db_game.game_type != "cluedo":
+                        await websocket.send_json({"type": "error", "message": "Action not allowed for this game type."})
+                        continue
+                    if db_game.current_turn != db_player.color:
+                        await websocket.send_json({"type": "error", "message": "It is not your turn."})
+                        continue
+                    action_type = data.get("action_type")
+                    payload = data.get("payload") or {}
+                    if not action_type:
+                        await websocket.send_json({"type": "error", "message": "action_type is required."})
+                        continue
+                    from cluedo.logic import make_action as cluedo_make_action
+                    new_board_state, success, move_desc, next_col = cluedo_make_action(
+                        db_game.board_state,
+                        db_player.color,
+                        action_type,
+                        payload,
+                    )
+                    if not success:
+                        await websocket.send_json({"type": "error", "message": move_desc})
+                        continue
+                    db_game.board_state = new_board_state
+                    winner = new_board_state.get("winner")
+                    if new_board_state.get("phase") == "finished":
+                        db_game.status = "finished"
+                        db_game.winner = winner
+                        db_game.current_turn = None
+                    elif next_col is not None:
+                        db_game.current_turn = next_col
+                    db.add(db_game)
+                    db.commit()
+                    db.refresh(db_game)
+                    await manager.broadcast(game_id, {
+                        "type": "move",
+                        "username": db_player.username,
+                        "color": db_player.color,
+                        "message": move_desc,
+                        "game": serialize_game(db_game)
+                    })
+                    import asyncio
+                    asyncio.create_task(handle_bot_turns(game_id))
+                elif action == "jenga_action":
+                    if db_game.game_type != "jenga":
+                        await websocket.send_json({"type": "error", "message": "Action not allowed for this game type."})
+                        continue
+                    if db_game.current_turn != db_player.color:
+                        await websocket.send_json({"type": "error", "message": "It is not your turn."})
+                        continue
+                    action_type = data.get("action_type")
+                    payload = data.get("payload") or {}
+                    if not action_type:
+                        await websocket.send_json({"type": "error", "message": "action_type is required."})
+                        continue
+                    from jenga.logic import make_action as jenga_make_action
+                    new_board_state, success, move_desc, next_col = jenga_make_action(
+                        db_game.board_state,
+                        db_player.color,
+                        action_type,
+                        payload,
+                    )
+                    if not success:
+                        await websocket.send_json({"type": "error", "message": move_desc})
+                        continue
+                    db_game.board_state = new_board_state
+                    winner = new_board_state.get("winner")
+                    if new_board_state.get("phase") == "collapsed":
                         db_game.status = "finished"
                         db_game.winner = winner
                         db_game.current_turn = None

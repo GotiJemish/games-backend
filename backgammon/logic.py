@@ -197,7 +197,6 @@ def get_legal_moves(state: Dict[str, Any], color: str) -> List[Dict[str, Any]]:
         return [mv for sc, mv in candidates if sc == (1, max_single_die)]
     return [mv for sc, mv in candidates if sc[0] == max_count]
 
-
 def make_action(
     board_state: Dict[str, Any],
     color: str,

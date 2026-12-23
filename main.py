@@ -1,6 +1,10 @@
 import os
 import random
+import secrets
 from contextlib import asynccontextmanager
+from dotenv import load_dotenv
+
+load_dotenv()
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Header, Request
 from fastapi.responses import JSONResponse
 from typing import Any, Dict, List, Optional, TypedDict
@@ -1171,14 +1175,14 @@ app.include_router(scrabble_router, prefix="/scrabble")
 app.include_router(cluedo_router, prefix="/cluedo")
 app.include_router(jenga_router, prefix="/jenga")
 
+_raw_cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+CORS_ORIGINS = [origin.strip() for origin in _raw_cors_origins.split(",") if origin.strip()]
+CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX", "").strip() or None
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://192.168.1.11:3000",
-    ],
-    allow_origin_regex=r"^https?://.*",
+    allow_origins=CORS_ORIGINS,
+    allow_origin_regex=CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -1208,14 +1212,16 @@ def get_admin_config(game_id: str, session: Session = Depends(get_session)):
         raise HTTPException(status_code=404, detail="Game config not found")
     return config
 
-ADMIN_PASSCODE = os.getenv("ADMIN_PASSCODE", "admin123")
-ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "super_secret_admin_token")
+ADMIN_PASSCODE = os.getenv("ADMIN_PASSCODE", "").strip()
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "").strip()
+if not ADMIN_PASSCODE or not ADMIN_TOKEN:
+    raise RuntimeError("ADMIN_PASSCODE and ADMIN_TOKEN must be configured in .env")
 
 def get_current_admin(authorization: Optional[str] = Header(None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    token = authorization.split(" ")[1]
-    if token != ADMIN_TOKEN:
+    token = authorization.split(" ", 1)[1]
+    if not secrets.compare_digest(token, ADMIN_TOKEN):
         raise HTTPException(status_code=401, detail="Invalid token")
     return True
 
@@ -1224,7 +1230,7 @@ class AdminLoginRequest(BaseModel):
 
 @app.post("/admin/login")
 def admin_login(req: AdminLoginRequest):
-    if req.passcode != ADMIN_PASSCODE:
+    if not secrets.compare_digest(req.passcode, ADMIN_PASSCODE):
         raise HTTPException(status_code=401, detail="Incorrect admin passcode")
     return {"status": "success", "token": ADMIN_TOKEN}
 

@@ -32,6 +32,7 @@ from pachisi.api import router as pachisi_router
 from scrabble.api import router as scrabble_router
 from cluedo.api import router as cluedo_router
 from jenga.api import router as jenga_router
+from mindicoat.api import router as mindicoat_router
 from pydantic import BaseModel
 
 # Create a connection manager for WebSockets
@@ -1102,6 +1103,40 @@ async def handle_bot_turns(game_id: str):
     finally:
         active_bot_games.discard(game_id)
 
+class _DefaultGameConfig(TypedDict):
+    is_public: bool
+    modes_enabled: List[str]
+
+
+DEFAULT_GAME_CONFIGS: Dict[str, _DefaultGameConfig] = {
+    "ludo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "snake-ladder": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "go": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "chess": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "tic-tac-toe": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "bingo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "monopoly": {"is_public": True, "modes_enabled": ["local", "online"]},  # monopoly doesn't have AI
+    "checkers": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "shogi": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "chaturanga": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "catan": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "risk": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "clue": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "backgammon": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "carcassonne": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "ticket-to-ride": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "azul": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "cascadia": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "gloomhaven": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "brass-birmingham": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "pachisi": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "scrabble": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "cluedo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "jenga": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "mindicoat": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+}
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Initialize database tables on startup
@@ -1110,38 +1145,8 @@ async def lifespan(app: FastAPI):
     # Seed default game configs
     from models import GameConfig
 
-    class _DefaultGameConfig(TypedDict):
-        is_public: bool
-        modes_enabled: List[str]
-
-    default_configs: Dict[str, _DefaultGameConfig] = {
-        "ludo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "snake-ladder": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "go": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "chess": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "tic-tac-toe": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "bingo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "monopoly": {"is_public": True, "modes_enabled": ["local", "online"]},  # monopoly doesn't have AI
-        "checkers": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "shogi": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "chaturanga": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "catan": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "risk": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "clue": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "backgammon": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "carcassonne": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "ticket-to-ride": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "azul": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "cascadia": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "gloomhaven": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "brass-birmingham": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "pachisi": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "scrabble": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "cluedo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
-        "jenga": {"is_public": True, "modes_enabled": ["local", "online", "ai"]}
-    }
     with Session(engine) as session:
-        for game_id, defaults in default_configs.items():
+        for game_id, defaults in DEFAULT_GAME_CONFIGS.items():
             db_config = session.get(GameConfig, game_id)
             if not db_config:
                 new_config = GameConfig(
@@ -1174,6 +1179,7 @@ app.include_router(pachisi_router, prefix="/pachisi")
 app.include_router(scrabble_router, prefix="/scrabble")
 app.include_router(cluedo_router, prefix="/cluedo")
 app.include_router(jenga_router, prefix="/jenga")
+app.include_router(mindicoat_router, prefix="/mindicoat")
 
 _raw_cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
 CORS_ORIGINS = [origin.strip() for origin in _raw_cors_origins.split(",") if origin.strip()]
@@ -1209,7 +1215,17 @@ def get_admin_config(game_id: str, session: Session = Depends(get_session)):
     from models import GameConfig
     config = session.get(GameConfig, game_id)
     if not config:
-        raise HTTPException(status_code=404, detail="Game config not found")
+        defaults = DEFAULT_GAME_CONFIGS.get(game_id)
+        if not defaults:
+            raise HTTPException(status_code=404, detail="Game config not found")
+        config = GameConfig(
+            id=game_id,
+            is_public=defaults["is_public"],
+            modes_enabled=defaults["modes_enabled"],
+        )
+        session.add(config)
+        session.commit()
+        session.refresh(config)
     return config
 
 ADMIN_PASSCODE = os.getenv("ADMIN_PASSCODE", "").strip()

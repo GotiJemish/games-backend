@@ -33,6 +33,7 @@ from scrabble.api import router as scrabble_router
 from cluedo.api import router as cluedo_router
 from jenga.api import router as jenga_router
 from mindicoat.api import router as mindicoat_router
+from teen_patti.api import router as teen_patti_router
 from pydantic import BaseModel
 
 # Create a connection manager for WebSockets
@@ -1134,6 +1135,7 @@ DEFAULT_GAME_CONFIGS: Dict[str, _DefaultGameConfig] = {
     "cluedo": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
     "jenga": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
     "mindicoat": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
+    "teen-patti": {"is_public": True, "modes_enabled": ["local", "online", "ai"]},
 }
 
 
@@ -1180,6 +1182,7 @@ app.include_router(scrabble_router, prefix="/scrabble")
 app.include_router(cluedo_router, prefix="/cluedo")
 app.include_router(jenga_router, prefix="/jenga")
 app.include_router(mindicoat_router, prefix="/mindicoat")
+app.include_router(teen_patti_router, prefix="/teen-patti")
 
 _raw_cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
 CORS_ORIGINS = [origin.strip() for origin in _raw_cors_origins.split(",") if origin.strip()]

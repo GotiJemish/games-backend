@@ -16,7 +16,6 @@ class CreateLobbyRequest(BaseModel):
     color: str = "RED"
     difficulty: str = "medium"
 
-
 class JoinLobbyRequest(BaseModel):
     username: str
     color: str = "AUTO"
